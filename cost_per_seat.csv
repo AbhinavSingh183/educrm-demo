@@ -1,0 +1,8 @@
+item,rupees per month for 20 counsellor seats,basis
+Office server PC,833,assumed Rs 30000 over 36 months
+Backup drive,111,assumed Rs 4000 over 36 months
+Electricity,300,assumption
+Software (Python Flask SQLite),0,open source
+Total,1244,
+Per counsellor seat,62,1244 / 20
+Not included,,calls SMS WhatsApp email video internet and IT support - add provider quotes
