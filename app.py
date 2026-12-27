@@ -295,7 +295,9 @@ def seed():
     for i in range(30):   # synthetic students only
         add_lead(f"{'Aarav Diya Kabir Ananya Rohan Isha Vivaan Meher Arnav Sara'.split()[i % 10]} {'Sharma Verma Iyer Khan Das Nair Singh'.split()[i % 7]}", f"90000{i:05d}", random.choice(["BBA", "BCA", "BCom"]), random.choice(["webchat", "walkin"]))
         q("UPDATE students SET stage=? WHERE phone=?", random.choice(STAGES), f"90000{i:05d}")
-
+with app.app_context():
+    try:q ("SELECT 1 FROM devices LIMIT 1").fetchone()
+    except Exception: seed()
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     with app.app_context():
