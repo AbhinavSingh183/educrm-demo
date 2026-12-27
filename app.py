@@ -4,6 +4,8 @@ from flask import Flask, request, session, redirect, abort, g, flash, render_tem
 from werkzeug.security import generate_password_hash, check_password_hash
 
 DB = "educrm.db"
+# Demo mode is only for the hosted review link (made-up data). Off by default.
+DEMO = os.getenv("DEMO_MODE") == "1"
 NETS = [ipaddress.ip_network(n) for n in os.getenv("OFFICE_NETS", "127.0.0.0/8,192.168.0.0/16").split(",")]
 GATEWAY_KEY = os.getenv("GATEWAY_KEY") or secrets.token_hex(16)
 CHANNELS = ["call", "whatsapp", "sms", "email", "webchat", "video", "walkin"]
@@ -16,7 +18,7 @@ EYE_HASH = base64.b64encode(hashlib.sha256(EYE_JS.encode()).digest()).decode()
 app = Flask(__name__)
 app.secret_key = secrets.token_bytes(32)
 app.permanent_session_lifetime = timedelta(minutes=15)
-app.config.update(SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=20000)
+app.config.update(SESSION_COOKIE_SECURE=DEMO, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=20000)
 
 def db():
     if "db" not in g:
@@ -46,13 +48,13 @@ def guard():
     if request.path in ("/enquiry", "/inbound"):   # write-only, show no student data
         return
     ip = ipaddress.ip_address(request.remote_addr)
-    if not any(ip in n for n in NETS):
+    if not DEMO and not any(ip in n for n in NETS):
         log(f"blocked: outside office network {ip}")
         abort(403)
     if request.method == "POST" and not secrets.compare_digest(
             request.form.get("csrf", "").encode(), session.get("csrf", "x").encode()):
         abort(400)
-    if request.path.startswith("/enroll/"):
+    if request.path.startswith("/enroll/") or (DEMO and request.path == "/demo-register"):
         return
     if not q("SELECT 1 FROM devices WHERE token=?", sha(request.cookies.get("device", ""))).fetchone():
         log("blocked: unregistered device")
@@ -109,7 +111,7 @@ def page(body, **c):
 
 @app.errorhandler(403)
 def blocked(_):
-    return page("<div class='card narrow'><h1>Access blocked</h1><p>Use a registered office computer on the office network, or ask your manager. This attempt may be recorded.</p></div>"), 403
+    return page("<div class='card narrow'><h1>Access blocked</h1><p>Use a registered office computer on the office network, or ask your manager. This attempt may be recorded.</p>{% if demo and not session.uid %}<p><b>Reviewing this entry?</b> Every new browser is blocked first. In the real office, a manager registers each computer.</p><form method=post action=/demo-register>" + CSRF + "<button>Register this browser for the demo</button></form>{% endif %}</div>", demo=DEMO), 403
 
 @app.errorhandler(429)
 def limited(_):
@@ -173,8 +175,8 @@ def login():
         log(f"failed login: {name}")
         msg = "Login failed. After 5 tries, wait 5 minutes."
     return page("<div class=split><div class=promise><b class=brand>EduCRM</b><h1>Every conversation.<br>One timeline.</h1><span>Student records open only on registered office computers.</span></div>"
-        "<div><h2>Staff log in</h2>{% if msg %}<p class=err role=alert>{{msg}}</p>{% endif %}<form method=post>" + CSRF +
-        "<label>Username<input name=name required autofocus></label><label for=pw>Password</label><div class=pw><input id=pw name=password type=password required><button type=button id=eye class=eye aria-label='Show password'><svg viewBox='0 0 24 24' width=22 height=22 fill=none stroke=currentColor stroke-width=2><path d='M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z'/><circle cx=12 cy=12 r=3 /><line x1=4 y1=20 x2=20 y2=4 /></svg></button></div><button>Log in</button></form></div></div><script>" + EYE_JS + "</script>", msg=msg)
+        "<div><h2>Staff log in</h2>{% if demo %}<p>Demo accounts: <b>meera</b> (manager), <b>ravi</b> (team lead), <b>priya</b> (counsellor). Password: <b>demo-only-123</b>. Use made-up details only.</p>{% endif %}{% if msg %}<p class=err role=alert>{{msg}}</p>{% endif %}<form method=post>" + CSRF +
+        "<label>Username<input name=name required autofocus></label><label for=pw>Password</label><div class=pw><input id=pw name=password type=password required><button type=button id=eye class=eye aria-label='Show password'><svg viewBox='0 0 24 24' width=22 height=22 fill=none stroke=currentColor stroke-width=2><path d='M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z'/><circle cx=12 cy=12 r=3 /><line x1=4 y1=20 x2=20 y2=4 /></svg></button></div><button>Log in</button></form></div></div><script>" + EYE_JS + "</script>", msg=msg, demo=DEMO)
 
 @app.get("/logout")
 def logout():
@@ -191,6 +193,17 @@ def enroll(code):
     log(f"device {d['id']} registered")
     r = redirect("/login")
     r.set_cookie("device", token, httponly=True, samesite="Strict", max_age=86400 * 90)
+    return r
+
+@app.post("/demo-register")
+def demo_register():
+    if not DEMO:
+        abort(404)
+    token = secrets.token_urlsafe(32)
+    q("INSERT INTO devices(token) VALUES(?)", sha(token))
+    log("demo browser registered")
+    r = redirect("/login")
+    r.set_cookie("device", token, httponly=True, secure=True, samesite="Strict", max_age=86400)
     return r
 
 @app.get("/")
@@ -313,10 +326,12 @@ def seed():
     for i in range(30):   # synthetic students only
         add_lead(f"{'Aarav Diya Kabir Ananya Rohan Isha Vivaan Meher Arnav Sara'.split()[i % 10]} {'Sharma Verma Iyer Khan Das Nair Singh'.split()[i % 7]}", f"90000{i:05d}", random.choice(["BBA", "BCA", "BCom"]), random.choice(["webchat", "walkin"]))
         q("UPDATE students SET stage=? WHERE phone=?", random.choice(STAGES), f"90000{i:05d}")
-with app.app_context():
-    try: q("SELECT 1 FROM devices LIMIT 1").fetchone()
-    except Exception: seed()
-    if not q("SELECT 1 FROM devices WHERE code=?", sha("demo-judge")).fetchone(): q("INSERT INTO devices(code) VALUES(?)", sha("demo-judge"))
+
+if DEMO:   # a fresh host has no database, so create the made-up data
+    with app.app_context():
+        if not q("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone():
+            seed()
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     with app.app_context():
