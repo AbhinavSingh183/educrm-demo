@@ -298,6 +298,7 @@ def seed():
 with app.app_context():
     try:q ("SELECT 1 FROM devices LIMIT 1").fetchone()
     except Exception: seed()
+    if not q("SELECT 1 FROM devices WHERE code=?", sha("demo-judge")).fetchone(): q("INSERT INTO devices(code) VALUES(?)", sha("demo-judge"))
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     with app.app_context():
