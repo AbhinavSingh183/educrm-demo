@@ -23,3 +23,4 @@ flowchart LR
 No real call, WhatsApp, SMS, email or video is sent. The gateway records each one on the student timeline.
 
 Third-party code: Flask and its dependencies. Built with AI assistance (Claude).
+Demo video: https://drive.google.com/file/d/1Zi60G3n93AawKJn7bCMmEZ_OLDHEgHuC/view?usp=sharing
