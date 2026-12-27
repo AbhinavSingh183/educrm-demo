@@ -1,4 +1,4 @@
-import os, re, sys, time, random, sqlite3, hashlib, secrets, ipaddress
+import base64, os, re, sys, time, random, sqlite3, hashlib, secrets, ipaddress
 from datetime import datetime, timedelta
 from flask import Flask, request, session, redirect, abort, g, flash, render_template_string
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -9,6 +9,9 @@ GATEWAY_KEY = os.getenv("GATEWAY_KEY") or secrets.token_hex(16)
 CHANNELS = ["call", "whatsapp", "sms", "email", "webchat", "video", "walkin"]
 STAGES = ["New", "Contacted", "Counselled", "Applied", "Enrolled", "Lost"]
 FAILS, VIEWS = {}, {}
+# The only script in the app: show or hide the password. The browser runs it because its hash is in the CSP.
+EYE_JS = "var p=document.getElementById('pw'),b=document.getElementById('eye');b.onclick=function(){var s=p.type==='password';p.type=s?'text':'password';b.setAttribute('aria-label',s?'Hide password':'Show password');b.classList.toggle('on',s)};"
+EYE_HASH = base64.b64encode(hashlib.sha256(EYE_JS.encode()).digest()).decode()
 
 app = Flask(__name__)
 app.secret_key = secrets.token_bytes(32)
@@ -60,7 +63,7 @@ def guard():
 @app.after_request
 def headers(r):
     r.headers["Cache-Control"] = "no-store"
-    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+    r.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" + EYE_HASH + "'; form-action 'self'; frame-ancestors 'none'"
     return r
 
 BASE = """<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>EduCRM</title>
@@ -86,9 +89,17 @@ input[type=checkbox]{display:inline;width:auto;margin-right:6px}button{font:inhe
 .ok{color:#177d43;font-weight:700;margin:0 0 4px}
 .flash{background:#fff3d6;border-left:5px solid var(--sun);padding:12px 16px;border-radius:8px}.bad td{color:#b83a35;font-weight:600}
 @media(max-width:760px){.pipe{grid-template-columns:repeat(3,1fr)}.cols,.split{grid-template-columns:1fr}main{padding:14px}}
+.brand{display:block;color:var(--sun);font-size:1.3rem;margin-bottom:32px}.badges{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 30px}.badges span{background:#e3f6ea;color:#12663a;border-radius:99px;padding:5px 14px;font-weight:700;font-size:.85rem}.split button{width:100%}
+@media(min-width:601px){.split{grid-template-columns:1.2fr 1fr}.split>div{padding:34px}}.split .promise h1{font-size:clamp(1.6rem,3.6vw,2.5rem)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:18px}.stats div{background:#fff;border-radius:14px;padding:14px 18px;border-left:6px solid var(--sun);box-shadow:0 8px 22px #3d348b14}.stats b{display:block;font-size:1.9rem}
+.steps{display:flex;gap:5px;list-style:none;padding:0;margin:0 0 20px}.steps li{flex:1;text-align:center;padding:9px 3px;border-radius:8px;background:#e6e2f5;font-weight:700;font-size:.8rem}.steps li.done{background:var(--indigo);color:#fff}.steps li.now{background:var(--sun)}
+th{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#5d5a80}
+.split{min-height:520px;margin:max(0px,calc(50vh - 290px)) auto 0}.split>div{display:flex;flex-direction:column;justify-content:center}
+.err{background:#fde8e7;color:#9b1c1c;border-left:5px solid #c0392b;border-radius:8px;padding:10px 14px;font-weight:700}
+.pw{position:relative;margin-bottom:12px}.pw input{padding-right:52px}.split .pw button{position:absolute;right:6px;top:8px;width:auto;background:none;color:var(--indigo);padding:6px 8px}.eye line{display:none}.eye.on line{display:inline}
 </style>
-<header><b>EduCRM</b>{% if session.uid %}<a href=/>Students</a><a href=/enquiry>Add walk-in</a>{% if session.role=='manager' %}<a href=/audit>Audit log</a>{% endif %}
-<span class=me>{{session.name|title}}, {{'team lead' if session.role=='lead' else session.role}}</span><a href=/logout>Log out</a>{% endif %}</header>
+{% if request.path!='/login' %}<header><b>EduCRM</b>{% if session.uid %}<a href=/>Students</a><a href=/enquiry>Add walk-in</a>{% if session.role=='manager' %}<a href=/audit>Audit log</a>{% endif %}
+<span class=me>{{session.name|title}}, {{'team lead' if session.role=='lead' else session.role}}</span><a href=/logout>Log out</a>{% endif %}</header>{% endif %}
 <main>{% for m in get_flashed_messages() %}<p class=flash role=status>{{m}}</p>{% endfor %}"""
 CSRF = '<input type=hidden name=csrf value="{{session.csrf}}">'
 
@@ -103,6 +114,10 @@ def blocked(_):
 @app.errorhandler(429)
 def limited(_):
     return page("<div class='card narrow'><h1>View limit reached</h1><p>You can open 30 student pages in 10 minutes. Try again shortly.</p></div>"), 429
+
+@app.template_global()
+def label(c):
+    return {"walkin": "Walk-in", "webchat": "Web chat", "whatsapp": "WhatsApp", "sms": "SMS"}.get(c, c.title())
 
 def mask(p): return p[:2] + "XXXXXX" + p[-2:]
 def clean(t):
@@ -157,9 +172,9 @@ def login():
         FAILS[name] = recent + [time.time()]
         log(f"failed login: {name}")
         msg = "Login failed. After 5 tries, wait 5 minutes."
-    return page("<div class=split><div class=promise><h1>Every conversation.<br>One timeline.</h1><span>Student records open only on registered office computers.</span></div>"
-        "<div><p class=ok>&#10003; Office network</p><p class=ok>&#10003; Registered computer</p><h2>Staff log in</h2><p role=alert>{{msg}}</p><form method=post>" + CSRF +
-        "<label>Username<input name=name required autofocus></label><label>Password<input name=password type=password required></label><button>Log in</button></form></div></div>", msg=msg)
+    return page("<div class=split><div class=promise><b class=brand>EduCRM</b><h1>Every conversation.<br>One timeline.</h1><span>Student records open only on registered office computers.</span></div>"
+        "<div><h2>Staff log in</h2>{% if msg %}<p class=err role=alert>{{msg}}</p>{% endif %}<form method=post>" + CSRF +
+        "<label>Username<input name=name required autofocus></label><label for=pw>Password</label><div class=pw><input id=pw name=password type=password required><button type=button id=eye class=eye aria-label='Show password'><svg viewBox='0 0 24 24' width=22 height=22 fill=none stroke=currentColor stroke-width=2><path d='M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z'/><circle cx=12 cy=12 r=3 /><line x1=4 y1=20 x2=20 y2=4 /></svg></button></div><button>Log in</button></form></div></div><script>" + EYE_JS + "</script>", msg=msg)
 
 @app.get("/logout")
 def logout():
@@ -188,13 +203,16 @@ def home():
              *a, f"%{term}%", stage, stage).fetchall()
     log("list view: students " + ",".join(str(r["id"]) for r in rows))
     return page("""<h1>Admissions pipeline</h1><p>Choose a stage to filter the list.</p>
+{% set total = counts.values()|sum %}<div class=stats><div><b>{{total}}</b>Students in your view</div><div><b>{{counts.get('Contacted',0)+counts.get('Counselled',0)+counts.get('Applied',0)}}</b>In progress</div>{% if session.role=='manager' %}<div><b>{{blocked}}</b>Blocked access attempts</div>{% endif %}<div><b>{{(100*counts.get('Enrolled',0)/total)|round|int if total else 0}}%</b>Conversion rate</div></div>
 <nav class=pipe>{% for x in stages %}<a href="/?stage={{x}}" class="{{x}} {{'on' if x==stage}}"><b>{{counts.get(x,0)}}</b>{{x}}</a>{% endfor %}</nav>
 <div class=bar aria-hidden=true>{% for x in stages %}<i class={{x}} style="flex:{{counts.get(x,0)}}"></i>{% endfor %}</div>
 <div class=card><form class=search><input name=q value="{{term}}" placeholder="Search by name" aria-label="Search by name"><button>Search</button><a href=/>Show all</a></form>
-<div class=wrap><table><tr><th>Student<th>Phone<th>Course<th>Stage<th>Counsellor</tr>{% for s in rows %}
-<tr><td><span class="av {{s.stage}}">{{s.name[:1]|upper}}</span><a href=/student/{{s.id}}>{{s.name}}</a><td>{{mask(s.phone)}}<td>{{s.course}}<td><span class="pill {{s.stage}}">{{s.stage}}</span><td>{{s.counsellor|title}}</tr>
-{% else %}<tr><td colspan=5>No students match. Choose Show all.</tr>{% endfor %}</table></div><p>Showing up to 20 students.</p></div>""",
-        counts=counts, rows=rows, mask=mask, stages=STAGES, stage=stage, term=term)
+<p><b>Showing {{rows|length}} {{stage}} student{{'s' if rows|length!=1}}{{' (20 at most)' if rows|length==20}}</b></p>
+<div class=wrap><table><tr><th>Student<th>Phone<th>Course<th>Source<th>Stage<th>Counsellor</tr>{% for s in rows %}
+<tr><td><span class="av {{s.stage}}">{{s.name[:1]|upper}}</span><a href=/student/{{s.id}}>{{s.name}}</a><td>{{mask(s.phone)}}<td>{{s.course}}<td><span class="pill {{s.source}}">{{label(s.source)}}</span><td><span class="pill {{s.stage}}">{{s.stage}}</span><td>{{s.counsellor|title}}</tr>
+{% else %}<tr><td colspan=6>No students match. Choose Show all.</tr>{% endfor %}</table></div></div>""",
+        counts=counts, rows=rows, mask=mask, stages=STAGES, stage=stage, term=term,
+        blocked=q("SELECT COUNT(*) FROM audit WHERE action LIKE 'blocked%'").fetchone()[0])
 
 @app.get("/student/<int:sid>")
 def view(sid):
@@ -209,16 +227,16 @@ def view(sid):
     team = []
     if session["role"] != "counsellor":
         team = q("SELECT * FROM users WHERE role='counsellor' AND (?='manager' OR team=?)", session["role"], session["team"]).fetchall()
-    return page("<div class=hero><span class='av {{s.stage}}'>{{s.name[:1]|upper}}</span><div><h1>{{s.name}}</h1>{{mask(s.phone)}} &nbsp; {{s.course}} &nbsp; <span class='pill {{s.stage}}'>{{s.stage}}</span></div></div><div class=cols><div>"
+    return page("<div class=hero><span class='av {{s.stage}}'>{{s.name[:1]|upper}}</span><div><h1>{{s.name}}</h1>{{mask(s.phone)}} &nbsp; {{s.course}} &nbsp; <span class='pill {{s.stage}}'>{{s.stage}}</span></div></div><ol class=steps>{% for x in stages[:5] %}<li class='{{'now' if x==s.stage else ('done' if s.stage!='Lost' and loop.index0 < stages.index(s.stage))}}'>{{x}}</li>{% endfor %}</ol><div class=cols><div>"
         "<form class=card method=post action=/student/{{s.id}}/send><h2>Contact student</h2>" + CSRF +
-        "<label>Channel<select name=channel>{% for c in channels %}<option>{{c}}</option>{% endfor %}</select></label>"
+        "<label>Channel<select name=channel>{% for c in channels %}<option value={{c}}>{{label(c)}}</option>{% endfor %}</select></label>"
         "<label>Type<select name=direction><option value=out>Send or call</option><option value=in>Simulate a reply</option></select></label>"
         "<label>Message or call note<input name=text required maxlength=500></label><button>Add to timeline</button></form>"
         "<form class=card method=post action=/student/{{s.id}}/stage>" + CSRF +
         "<label>Stage<select name=stage>{% for x in stages %}<option {{'selected' if x==s.stage}}>{{x}}</option>{% endfor %}</select></label><button>Save stage</button></form>"
         "{% if team %}<form class=card method=post action=/student/{{s.id}}/assign>" + CSRF +
         "<label>Counsellor<select name=owner>{% for u in team %}<option value={{u.id}} {{'selected' if u.id==s.owner}}>{{u.name|title}}</option>{% endfor %}</select></label><button>Assign</button></form>{% endif %}"
-        "</div><section class=card><h2>Timeline</h2><ul class=tl>{% for e in events %}<li class='{{e.channel}}'><small><span class=pill>{{e.channel|title}}</span> {{'received' if e.direction=='in' else 'sent'}}, {{e.at}}</small>{{clean(e.text)}}</li>{% endfor %}</ul></section></div>",
+        "</div><section class=card><h2>Timeline</h2><p>{{events|length}} entries on {% for c in events|map(attribute='channel')|unique %}<span class='pill {{c}}'>{{label(c)}}</span> {% endfor %}</p><ul class=tl>{% for e in events %}<li class='{{e.channel}}'><small><span class=pill>{{label(e.channel)}}</span> {{'received' if e.direction=='in' else 'sent'}}, {{e.at}}</small>{{clean(e.text)}}</li>{% endfor %}</ul></section></div>",
         s=s, events=events, team=team, channels=CHANNELS, stages=STAGES, mask=mask, clean=clean)
 
 @app.post("/student/<int:sid>/<action>")
@@ -296,7 +314,7 @@ def seed():
         add_lead(f"{'Aarav Diya Kabir Ananya Rohan Isha Vivaan Meher Arnav Sara'.split()[i % 10]} {'Sharma Verma Iyer Khan Das Nair Singh'.split()[i % 7]}", f"90000{i:05d}", random.choice(["BBA", "BCA", "BCom"]), random.choice(["webchat", "walkin"]))
         q("UPDATE students SET stage=? WHERE phone=?", random.choice(STAGES), f"90000{i:05d}")
 with app.app_context():
-    try:q ("SELECT 1 FROM devices LIMIT 1").fetchone()
+    try: q("SELECT 1 FROM devices LIMIT 1").fetchone()
     except Exception: seed()
     if not q("SELECT 1 FROM devices WHERE code=?", sha("demo-judge")).fetchone(): q("INSERT INTO devices(code) VALUES(?)", sha("demo-judge"))
 if __name__ == "__main__":
